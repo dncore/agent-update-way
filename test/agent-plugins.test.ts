@@ -9,7 +9,7 @@ import {
   detectGrokPlugins,
   updateClaudePlugins,
   isClaudePluginUpdatable,
-  claudeCommandError,
+  commandError,
   updateCodexPlugins,
   updateGrokPlugins,
   pluginsStatusLine,
@@ -160,9 +160,9 @@ describe('isClaudePluginUpdatable', () => {
   });
 });
 
-describe('claudeCommandError', () => {
+describe('commandError', () => {
   it('takes the JSON message and failureCode, not the stdout progress line', () => {
-    const err = claudeCommandError({
+    const err = commandError({
       code: 1,
       output: 'Checking for updates for plugin "humanizer@skills-dir"…\n' + "This plugin is loaded from ~/.claude/skills/",
       stdout:
@@ -173,7 +173,7 @@ describe('claudeCommandError', () => {
   });
 
   it('falls back to stderr when the CLI has no --json', () => {
-    const err = claudeCommandError({
+    const err = commandError({
       code: 1,
       output: 'Updating marketplace: mkt...\n⏳ something',
       stdout: 'Updating marketplace: mkt...\n',
@@ -260,6 +260,22 @@ describe('updateCodexPlugins', () => {
       ['codex', 'plugin', 'add', 'documents@openai-primary-runtime'],
     ]);
   });
+
+  it('reports the stderr error, not stdout chatter, for a failed add', async () => {
+    vi.mocked(runWithEnoentRetry)
+      .mockResolvedValueOnce(ok('{"selectedMarketplaces":[],"errors":[]}'))
+      .mockResolvedValueOnce({
+        code: 1,
+        // Codex writes errors to stderr only; a future progress line on
+        // stdout must not shadow it.
+        output: 'Resolving marketplace…\nError: plugin `a` was not found in marketplace `m`',
+        stdout: 'Resolving marketplace…\n',
+        stderr: 'Error: plugin `a` was not found in marketplace `m`\n',
+      });
+    const r = await updateCodexPlugins([{ id: 'a@m', version: '1', enabled: true }]);
+    expect(r.code).toBe(1);
+    expect(r.output).toBe('a@m: Error: plugin `a` was not found in marketplace `m`');
+  });
 });
 
 describe('updateGrokPlugins', () => {
@@ -268,6 +284,18 @@ describe('updateGrokPlugins', () => {
     const r = await updateGrokPlugins();
     expect(r.code).toBe(0);
     expect(vi.mocked(runWithEnoentRetry).mock.calls[0]![0]).toEqual(['grok', 'plugin', 'update']);
+  });
+
+  it('reports the stderr error when the bulk update fails', async () => {
+    vi.mocked(runWithEnoentRetry).mockResolvedValue({
+      code: 1,
+      output: 'Updating plugins…\nError: marketplace unreachable',
+      stdout: 'Updating plugins…\n',
+      stderr: 'Error: marketplace unreachable\n',
+    });
+    const r = await updateGrokPlugins();
+    expect(r.code).toBe(1);
+    expect(r.output).toBe('Error: marketplace unreachable');
   });
 });
 

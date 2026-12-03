@@ -143,25 +143,29 @@ interface CmdResult {
   stderr?: string;
 }
 
-/** First non-empty line, with Claude Code's ✘/❯ markers and indentation stripped. */
+/** First non-empty line, with CLI markers (✘/❯/✖) and indentation stripped. */
 function firstErrorLine(raw: string | undefined): string {
   for (const line of (raw ?? '').split('\n')) {
-    const s = line.replace(/^\s*[✘❯]\s*/, '').trim();
+    const s = line.replace(/^\s*[✘❯✖]\s*/, '').trim();
     if (s) return s;
   }
   return '';
 }
 
 /**
- * Real error text from a failed `claude plugin …` run.
+ * Real error text from a failed agent-plugin command.
  *
- * Claude Code prints its progress line (`Checking for updates for plugin …`,
- * `Updating marketplace: …`) on stdout and the failure on stderr, so the first
- * line of the joined output is a progress message, never the error. Prefer the
- * `--json` result line (gives failureCode), then stderr, then any stdout line
- * that is not progress chatter.
+ * A CLI's joined `output` is stdout followed by stderr, so if the tool writes
+ * progress on stdout (`Checking for updates for plugin …`, `Updating
+ * marketplace: …`) the first line is a progress message, never the error.
+ * Prefer the `--json` result line (Claude Code: message + failureCode), then
+ * stderr, then any stdout line that is not progress chatter.
+ *
+ * Verified stream shapes: Claude Code (progress→stdout, error→stderr, with
+ * `--json` also on stdout) and Codex (error→stderr only, stdout empty).
+ * Grok is assumed to follow the same error→stderr convention.
  */
-export function claudeCommandError(r: CmdResult): string {
+export function commandError(r: CmdResult): string {
   const json = parseJsonLoose(r.stdout ?? '');
   if (typeof json === 'object' && json !== null) {
     const rec = json as { outcome?: unknown; message?: unknown; failureCode?: unknown };
@@ -214,14 +218,14 @@ export async function updateClaudePlugins(
 
   const mkt = await runWithEnoentRetry(['claude', 'plugin', 'marketplace', 'update'], opts);
   if (mkt.code !== 0) {
-    errors.push(`claude plugin marketplace update: ${claudeCommandError(mkt)}`);
+    errors.push(`claude plugin marketplace update: ${commandError(mkt)}`);
   }
   const json = updatable.length > 0 && (await claudePluginUpdateHasJson(opts));
   for (const p of updatable) {
     const cmd = ['claude', 'plugin', 'update', p.id, '-y'];
     if (json) cmd.push('--json');
     const r = await runWithEnoentRetry(cmd, opts);
-    if (r.code !== 0) errors.push(`${p.id}: ${claudeCommandError(r)}`);
+    if (r.code !== 0) errors.push(`${p.id}: ${commandError(r)}`);
   }
   return errors.length
     ? { code: 1, output: errors.join('\n'), note }
@@ -269,11 +273,11 @@ export async function updateCodexPlugins(
   const errors: string[] = [];
   const mkt = await runWithEnoentRetry(['codex', 'plugin', 'marketplace', 'upgrade', '--json'], opts);
   if (mkt.code !== 0) {
-    errors.push(`codex plugin marketplace upgrade: ${mkt.output.split('\n')[0] ?? ''}`);
+    errors.push(`codex plugin marketplace upgrade: ${commandError(mkt)}`);
   }
   for (const p of plugins) {
     const r = await runWithEnoentRetry(['codex', 'plugin', 'add', p.id], opts);
-    if (r.code !== 0) errors.push(`${p.id}: ${r.output.split('\n')[0] ?? `exit code ${r.code}`}`);
+    if (r.code !== 0) errors.push(`${p.id}: ${commandError(r)}`);
   }
   return errors.length
     ? { code: 1, output: errors.join('\n') }
@@ -309,5 +313,6 @@ export async function detectGrokPlugins(opts: RunOptions = {}): Promise<AgentPlu
 
 /** Update all Grok plugins via the official bulk command `grok plugin update`. */
 export async function updateGrokPlugins(opts: RunOptions = {}): Promise<{ code: number; output: string }> {
-  return runWithEnoentRetry(['grok', 'plugin', 'update'], opts);
+  const r = await runWithEnoentRetry(['grok', 'plugin', 'update'], opts);
+  return { code: r.code, output: r.code === 0 ? r.output : commandError(r) };
 }
