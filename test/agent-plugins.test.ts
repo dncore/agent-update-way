@@ -8,6 +8,8 @@ import {
   detectCodexPlugins,
   detectGrokPlugins,
   updateClaudePlugins,
+  isClaudePluginUpdatable,
+  claudeCommandError,
   updateCodexPlugins,
   updateGrokPlugins,
   pluginsStatusLine,
@@ -146,6 +148,41 @@ describe('detectors', () => {
   });
 });
 
+describe('isClaudePluginUpdatable', () => {
+  it('rejects the two pseudo-marketplaces with no update source', () => {
+    expect(isClaudePluginUpdatable('humanizer@skills-dir')).toBe(false);
+    expect(isClaudePluginUpdatable('cc-plugin-privacy@builtin')).toBe(false);
+  });
+
+  it('accepts marketplace plugins (and ids without a marketplace suffix)', () => {
+    expect(isClaudePluginUpdatable('code-review@claude-plugins-official')).toBe(true);
+    expect(isClaudePluginUpdatable('bare-id')).toBe(true);
+  });
+});
+
+describe('claudeCommandError', () => {
+  it('takes the JSON message and failureCode, not the stdout progress line', () => {
+    const err = claudeCommandError({
+      code: 1,
+      output: 'Checking for updates for plugin "humanizer@skills-dir"…\n' + "This plugin is loaded from ~/.claude/skills/",
+      stdout:
+        '{"command":"update","outcome":"failed","message":"This plugin is loaded from ~/.claude/skills/","failureCode":"directory_loaded"}',
+      stderr: "This plugin is loaded from ~/.claude/skills/\n",
+    });
+    expect(err).toBe('This plugin is loaded from ~/.claude/skills/ [directory_loaded]');
+  });
+
+  it('falls back to stderr when the CLI has no --json', () => {
+    const err = claudeCommandError({
+      code: 1,
+      output: 'Updating marketplace: mkt...\n⏳ something',
+      stdout: 'Updating marketplace: mkt...\n',
+      stderr: '✘ Failed to update marketplace(s): Marketplace \'mkt\' not found\n',
+    });
+    expect(err).toBe("Failed to update marketplace(s): Marketplace 'mkt' not found");
+  });
+});
+
 describe('updateClaudePlugins', () => {
   it('refreshes marketplaces first, then updates every plugin with -y, serially', async () => {
     vi.mocked(runWithEnoentRetry).mockResolvedValue(ok('done'));
@@ -155,25 +192,60 @@ describe('updateClaudePlugins', () => {
     ]);
     expect(r.code).toBe(0);
     const cmds = vi.mocked(runWithEnoentRetry).mock.calls.map((c) => c[0]);
+    // `--help` probes for --json support; 'done' does not mention it → legacy path.
     expect(cmds).toEqual([
       ['claude', 'plugin', 'marketplace', 'update'],
+      ['claude', 'plugin', 'update', '--help'],
       ['claude', 'plugin', 'update', 'a@mkt', '-y'],
       ['claude', 'plugin', 'update', 'b@mkt', '-y'],
+    ]);
+  });
+
+  it('uses --json when the CLI supports it', async () => {
+    vi.mocked(runWithEnoentRetry)
+      .mockResolvedValueOnce(ok('refreshed'))
+      .mockResolvedValueOnce(ok('Usage: claude plugin update [options] <plugin>\n  --json  Print one machine-readable result line'))
+      .mockResolvedValueOnce(ok('{"outcome":"ok"}'));
+    const r = await updateClaudePlugins([{ id: 'a@mkt', version: '1.0.0', enabled: true }]);
+    expect(r.code).toBe(0);
+    const cmds = vi.mocked(runWithEnoentRetry).mock.calls.map((c) => c[0]);
+    expect(cmds).toContainEqual(['claude', 'plugin', 'update', 'a@mkt', '-y', '--json']);
+  });
+
+  it('skips skills-dir and builtin plugins instead of failing the run', async () => {
+    vi.mocked(runWithEnoentRetry).mockResolvedValue(ok('done'));
+    const r = await updateClaudePlugins([
+      { id: 'humanizer@skills-dir', version: '4.0.0', enabled: true },
+      { id: 'cc-plugin-privacy@builtin', version: null, enabled: true },
+      { id: 'a@mkt', version: '1.0.0', enabled: true },
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.note).toBe('2 not updatable');
+    const cmds = vi.mocked(runWithEnoentRetry).mock.calls.map((c) => c[0]);
+    expect(cmds.filter((c) => c[2] === 'update' && c[3] !== '--help')).toEqual([
+      ['claude', 'plugin', 'update', 'a@mkt', '-y'],
     ]);
   });
 
   it('aggregates per-plugin failures instead of aborting the loop', async () => {
     vi.mocked(runWithEnoentRetry)
       .mockResolvedValueOnce(ok('refreshed'))
-      .mockResolvedValueOnce({ code: 1, output: 'plugin a failed' })
+      .mockResolvedValueOnce(ok('--json'))
+      .mockResolvedValueOnce({
+        code: 1,
+        output: 'Checking for updates for plugin "a@mkt"…\n✘ Failed to update plugin "a@mkt": boom',
+        stdout: '{"outcome":"failed","message":"boom","failureCode":"not_found"}',
+        stderr: '✘ Failed to update plugin "a@mkt": boom\n',
+      })
       .mockResolvedValueOnce(ok('updated'));
     const r = await updateClaudePlugins([
       { id: 'a@mkt', version: null, enabled: true },
       { id: 'b@mkt', version: null, enabled: true },
     ]);
     expect(r.code).toBe(1);
-    expect(r.output).toContain('a@mkt: plugin a failed');
-    expect(vi.mocked(runWithEnoentRetry)).toHaveBeenCalledTimes(3);
+    expect(r.output).toContain('a@mkt: boom [not_found]');
+    expect(r.output).not.toContain('Checking for updates');
+    expect(vi.mocked(runWithEnoentRetry)).toHaveBeenCalledTimes(4);
   });
 });
 

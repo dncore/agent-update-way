@@ -20,7 +20,7 @@ npx auway
 | Antigravity CLI | `agy` | `agy update` |
 | Grok Build | `grok` | `grok update` (native) / `npm install -g @xai-official/grok@latest` / `brew upgrade --cask grok-build` |
 | Pi Extensions | `~/.pi/agent/settings.json` | `pi update --extensions` (native) |
-| Claude Plugins | `claude plugin list` | `claude plugin marketplace update` + `claude plugin update <id> -y` |
+| Claude Plugins | `claude plugin list` | `claude plugin marketplace update` + `claude plugin update <id> -y` (skips `@skills-dir` / `@builtin`) |
 | Codex Plugins | `codex plugin list` | `codex plugin marketplace upgrade` + `codex plugin add <id>` |
 | Grok Plugins | `grok plugin list` | `grok plugin update` (all) |
 | Local Skills | `~/.claude/skills` / `~/.agents/skills` | `git pull --ff-only` (git-backed only) |
@@ -109,6 +109,13 @@ result worth printing.
   `claude plugin update <id> -y` per plugin, serially. `-y` is Claude Code's
   official flag for non-interactive runs (it accepts the marketplace-declared
   install command); auway always passes it because it runs with piped stdio.
+  Plugins from the two pseudo-marketplaces with no update source —
+  `@skills-dir` (a directory under `~/.claude/skills/`) and `@builtin`
+  (shipped inside the CLI) — are reported as "not updatable" and skipped:
+  Claude Code rejects updates for both, so asking would paint the row red on
+  every run. Failures are read from `plugin update --json` (message +
+  failureCode) when the installed CLI supports it, otherwise from stderr —
+  never from the progress line Claude Code writes to stdout.
 - **Codex Plugins** — detected via `codex plugin list --json`. Codex has **no
   per-plugin update command**, so auway runs the official
   `codex plugin marketplace upgrade` (refreshes configured Git marketplaces)

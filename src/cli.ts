@@ -128,7 +128,7 @@ async function runPluginsTask(
   index: number,
   label: string,
   detect: () => Promise<AgentPluginsInfo>,
-  update: (plugins: AgentPluginsInfo['plugins']) => Promise<{ code: number; output: string }>,
+  update: (plugins: AgentPluginsInfo['plugins']) => Promise<{ code: number; output: string; note?: string }>,
 ): Promise<void> {
   const before = await detect();
   if (!before.total) {
@@ -145,21 +145,24 @@ async function runPluginsTask(
     return;
   }
   renderer.update(index, { state: 'running', before: pluginsStatusLine(before) });
-  const { code, output } = await update(before.plugins);
+  const { code, output, note } = await update(before.plugins);
   if (code !== 0) {
+    const lines = output.split('\n').slice(0, 8);
+    if (note) lines.push(note);
     renderer.update(index, {
       state: 'failed',
       before: pluginsStatusLine(before),
       after: pluginsStatusLine(before),
-      error: output.split('\n').slice(0, 8).join('\n') || `exit code ${code}`,
+      error: lines.join('\n') || `exit code ${code}`,
     });
     return;
   }
   const after = await detect();
+  const status = pluginsStatusLine(after, countUpdated(before, after));
   renderer.update(index, {
     state: 'success',
     before: pluginsStatusLine(before),
-    after: pluginsStatusLine(after, countUpdated(before, after)),
+    after: note ? `${status} · ${note}` : status,
   });
 }
 

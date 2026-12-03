@@ -16,7 +16,7 @@ import type { AgentDef, DetectedAgent, TaskUpdate, UpdateResult } from './types.
 export async function runWithEnoentRetry(
   cmd: string[],
   opts: { timeoutMs?: number; retries?: number; retryDelayMs?: number } = {},
-): Promise<{ code: number; output: string; errno?: string }> {
+): Promise<{ code: number; output: string; errno?: string; stdout?: string; stderr?: string }> {
   const retries = opts.retries ?? 3;
   const retryDelayMs = opts.retryDelayMs ?? 400;
   for (let attempt = 0; ; attempt++) {
@@ -25,7 +25,10 @@ export async function runWithEnoentRetry(
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)));
       continue;
     }
-    return { code: r.code, output: r.output, errno: r.errno };
+    // stdout/stderr are passed through separately: some CLIs (Claude Code)
+    // print progress on stdout and the failure on stderr, so the joined
+    // `output` cannot be trusted to start with the error.
+    return { code: r.code, output: r.output, errno: r.errno, stdout: r.stdout, stderr: r.stderr };
   }
 }
 

@@ -120,26 +120,112 @@ export async function detectClaudePlugins(opts: RunOptions = {}): Promise<AgentP
 }
 
 /**
+ * Whether Claude Code can update a plugin id.
+ *
+ * Two pseudo-marketplaces appear in `plugin list` but are not backed by an
+ * updatable source, so `plugin update` fails for them on every run:
+ * `@skills-dir` (a plugin loaded straight from ~/.claude/skills/ — exits 1
+ * with failureCode "directory_loaded") and `@builtin` (ships inside the CLI
+ * itself — "not_found"). Skipping them is what "no update source" means for
+ * skills as well; asking anyway only paints the row red forever.
+ */
+export function isClaudePluginUpdatable(id: string): boolean {
+  const at = id.lastIndexOf('@');
+  const marketplace = at === -1 ? '' : id.slice(at + 1);
+  return marketplace !== 'skills-dir' && marketplace !== 'builtin';
+}
+
+/** One subprocess result, joined output plus the separated streams. */
+interface CmdResult {
+  code: number;
+  output: string;
+  stdout?: string;
+  stderr?: string;
+}
+
+/** First non-empty line, with Claude Code's ✘/❯ markers and indentation stripped. */
+function firstErrorLine(raw: string | undefined): string {
+  for (const line of (raw ?? '').split('\n')) {
+    const s = line.replace(/^\s*[✘❯]\s*/, '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+/**
+ * Real error text from a failed `claude plugin …` run.
+ *
+ * Claude Code prints its progress line (`Checking for updates for plugin …`,
+ * `Updating marketplace: …`) on stdout and the failure on stderr, so the first
+ * line of the joined output is a progress message, never the error. Prefer the
+ * `--json` result line (gives failureCode), then stderr, then any stdout line
+ * that is not progress chatter.
+ */
+export function claudeCommandError(r: CmdResult): string {
+  const json = parseJsonLoose(r.stdout ?? '');
+  if (typeof json === 'object' && json !== null) {
+    const rec = json as { outcome?: unknown; message?: unknown; failureCode?: unknown };
+    if (rec.outcome === 'failed' && typeof rec.message === 'string' && rec.message) {
+      return typeof rec.failureCode === 'string' && rec.failureCode
+        ? `${rec.message} [${rec.failureCode}]`
+        : rec.message;
+    }
+  }
+  const fromStderr = firstErrorLine(r.stderr);
+  if (fromStderr) return fromStderr;
+  const noise = /^(Checking for updates|Updating marketplace)/;
+  const fromStdout = (r.stdout ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !noise.test(l));
+  return fromStdout ?? firstErrorLine(r.output) ?? `exit code ${r.code}`;
+}
+
+/** Result of updating one agent's plugins; `note` is a non-failure aside. */
+export interface PluginsUpdateResult {
+  code: number;
+  output: string;
+  note?: string;
+}
+
+/** Whether this Claude Code exposes `plugin update --json` (one result line on stdout). */
+async function claudePluginUpdateHasJson(opts: RunOptions): Promise<boolean> {
+  const r = await runWithEnoentRetry(['claude', 'plugin', 'update', '--help'], opts);
+  return r.code === 0 && r.output.includes('--json');
+}
+
+/**
  * Update all Claude Code plugins: refresh every marketplace, then update each
- * installed plugin serially. `-y` is required for non-TTY runs (official
+ * updatable plugin serially. `-y` is required for non-TTY runs (official
  * non-interactive flag accepting the marketplace-declared command).
+ *
+ * `--json` is used when the installed CLI supports it: it yields the failure
+ * reason and failureCode, which the human output only writes to stderr behind
+ * a stdout progress line.
  */
 export async function updateClaudePlugins(
   plugins: AgentPluginInfo[],
   opts: RunOptions = {},
-): Promise<{ code: number; output: string }> {
+): Promise<PluginsUpdateResult> {
   const errors: string[] = [];
+  const updatable = plugins.filter((p) => isClaudePluginUpdatable(p.id));
+  const skipped = plugins.length - updatable.length;
+  const note = skipped ? `${skipped} not updatable` : undefined;
+
   const mkt = await runWithEnoentRetry(['claude', 'plugin', 'marketplace', 'update'], opts);
   if (mkt.code !== 0) {
-    errors.push(`claude plugin marketplace update: ${mkt.output.split('\n')[0] ?? ''}`);
+    errors.push(`claude plugin marketplace update: ${claudeCommandError(mkt)}`);
   }
-  for (const p of plugins) {
-    const r = await runWithEnoentRetry(['claude', 'plugin', 'update', p.id, '-y'], opts);
-    if (r.code !== 0) errors.push(`${p.id}: ${r.output.split('\n')[0] ?? `exit code ${r.code}`}`);
+  const json = updatable.length > 0 && (await claudePluginUpdateHasJson(opts));
+  for (const p of updatable) {
+    const cmd = ['claude', 'plugin', 'update', p.id, '-y'];
+    if (json) cmd.push('--json');
+    const r = await runWithEnoentRetry(cmd, opts);
+    if (r.code !== 0) errors.push(`${p.id}: ${claudeCommandError(r)}`);
   }
   return errors.length
-    ? { code: 1, output: errors.join('\n') }
-    : { code: 0, output: `${plugins.length} plugin(s) processed` };
+    ? { code: 1, output: errors.join('\n'), note }
+    : { code: 0, output: `${updatable.length} plugin(s) processed`, note };
 }
 
 /* ---------- OpenAI Codex ---------- */
