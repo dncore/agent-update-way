@@ -18,8 +18,11 @@ import { createRenderer, createSpinner, color } from './render.js';
 import type { Renderer } from './render.js';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { piInstallerCommand, pathWithManagedBin } from './pi-migrate.js';
+import { resolveBin } from './shell.js';
 
 const VERSION = getVersion();
 
@@ -201,19 +204,6 @@ async function runSkillsTask(renderer: Renderer, index: number): Promise<void> {
 
 /* ---------- migration ---------- */
 
-/**
- * pi's only supported migration path: the official installer, which removes
- * the npm package and builds the managed release store. It is interactive
- * (reads its menu from /dev/tty), so it gets the terminal, not a pipe. The
- * `$(…) && [ -n "$s" ]` form makes a blocked fetch exit non-zero instead of
- * piping an empty script into sh (which would "succeed" doing nothing).
- */
-const PI_INSTALLER = [
-  'sh',
-  '-c',
-  's=$(curl -fsSL https://pi.dev/install.sh) && [ -n "$s" ] && printf "%s" "$s" | sh',
-];
-
 /** Run a command with the terminal attached, resolving to its exit code. */
 function runInteractive(cmd: string[]): Promise<number> {
   const [bin, ...args] = cmd;
@@ -222,7 +212,9 @@ function runInteractive(cmd: string[]): Promise<number> {
       resolve(1);
       return;
     }
-    const child = spawn(bin, args, { stdio: 'inherit' });
+    // On Windows the installer is powershell.exe (fine) but resolving keeps a
+    // PATHEXT lookup from being the reason a spawn fails.
+    const child = spawn(resolveBin(bin), args, { stdio: 'inherit' });
     child.on('error', () => resolve(1));
     child.on('close', (code) => resolve(code ?? 1));
   });
@@ -235,15 +227,6 @@ async function cmdMigrate(target?: string): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (process.platform === 'win32') {
-    console.log(
-      color.yellow(
-        'pi managed installs support macOS and Linux only; on Windows keep the npm install (pi update works there).',
-      ),
-    );
-    return;
-  }
-
   const spinner = createSpinner('Detecting pi');
   const agents = await detectAllAsync();
   spinner.done();
@@ -268,19 +251,50 @@ async function cmdMigrate(target?: string): Promise<void> {
     return;
   }
 
+  // install.sh reads its prompts from /dev/tty, so a redirected stdio still gets
+  // the menu. install.ps1 instead checks [Console]::IsOutputRedirected and, with
+  // no console, continues with the default action - which for an npm install is
+  // "migrate". Uninstalling the npm package and rewriting PATH on an unconfirmed
+  // default is not something a piped run should be able to trigger.
+  if (process.platform === 'win32' && !process.stdout.isTTY) {
+    console.log(
+      color.yellow(
+        'the Windows installer skips its menu when output is not a terminal and migrates without asking; run this directly in a terminal.',
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   console.log(`pi ${pi.version ?? '?'} is an npm install (no pinned transitive deps).`);
   console.log(color.dim('Handing the terminal to the official installer - confirm the migration there.'));
-  console.log(color.dim('Answer n to "Start pi now?" at the end if you do not want pi to launch.\n'));
-  const code = await runInteractive(PI_INSTALLER);
+  console.log(
+    color.dim(
+      process.platform === 'win32'
+        ? // install.ps1 shows a key menu (y = migrate, the default) and never launches pi.
+          'Answer y at its menu; it may also offer to install Node.js or Git for Windows.\n'
+        : 'Answer n to "Start pi now?" at the end if you do not want pi to launch.\n',
+    ),
+  );
+  const code = await runInteractive(piInstallerCommand(process.platform));
   if (code !== 0) {
     console.log(color.red(`\ninstaller exited with code ${code}; pi is unchanged.`));
     process.exitCode = 1;
     return;
   }
 
+  // Windows: install.ps1 deletes the npm shim this process was launched from
+  // and puts the launcher dir in the registry PATH only, so re-detecting on the
+  // inherited PATH would call the migration it just performed "missing".
+  if (process.platform === 'win32') {
+    process.env.PATH = pathWithManagedBin(process.env.PATH ?? '', homedir(), 'win32');
+  }
   const after = (await detectAllAsync()).find((a) => a.def.name === 'pi');
   if (after?.manager === 'managed') {
     console.log(color.green(`\n✔ pi ${after.version ?? '?'} migrated to the managed install at ${after.managedRoot}`));
+    if (process.platform === 'win32') {
+      console.log(color.dim('Open a new terminal to pick up the launcher directory the installer added to PATH.'));
+    }
   } else {
     console.log(
       color.yellow(
@@ -468,7 +482,8 @@ Usage:
   auway update [agents...]   update all, or only the named agents
   auway list                 list detected agents (version, manager, path)
   auway migrate pi           move an npm-installed pi to pi's managed install
-                             (hands the terminal to https://pi.dev/install.sh)
+                             (hands the terminal to pi.dev's installer:
+                             install.sh on macOS/Linux, install.ps1 on Windows)
   auway --version            print version
   auway --help               print this help
 

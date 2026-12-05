@@ -88,9 +88,17 @@ Two consequences are handled explicitly:
   never read. `auway migrate pi`
   hands the terminal to the official installer, which uninstalls the npm
   package and builds the managed tree; the command is interactive on purpose
-  (the installer's menu reads `/dev/tty`), then re-detects and reports the new
-  layout. Managed installs are macOS/Linux only, so the command refuses on
-  Windows where `pi update` over npm works fine.
+  (the installer's menu reads the terminal), then re-detects and reports the new
+  layout.
+
+  Both of pi's installers build the same layout, so the same command works on
+  every platform auway runs on: `install.sh` on macOS/Linux, and `install.ps1`
+  (`powershell -c "irm https://pi.dev/install.ps1 | iex"`, the line pi itself
+  prints) on Windows. The Windows installer removes the npm shim it migrated
+  from and writes `%USERPROFILE%\.pi\agent\bin` to the registry user PATH, which
+  the running process never observes — auway prepends that directory itself
+  before re-detecting, and says to open a new terminal for the PATH the
+  installer persisted.
 
 ## Plugins & Skills
 
