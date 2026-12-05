@@ -125,6 +125,9 @@ export interface AgentPluginInfo {
   /** Version as reported by the agent; null if unknown. */
   version: string | null;
   enabled: boolean;
+  /** Where the plugin comes from. Codex reports the marketplace source path,
+   *  which is how marketplaces the host generates itself are recognized. */
+  source?: string;
 }
 
 /** Aggregate info about one agent's installed plugins. */

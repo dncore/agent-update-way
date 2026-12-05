@@ -241,17 +241,41 @@ export function parseCodexPlugins(raw: string): AgentPluginInfo[] {
   if (!Array.isArray(installed)) return [];
   return installed.flatMap((e): AgentPluginInfo[] => {
     if (typeof e !== 'object' || e === null) return [];
-    const rec = e as { pluginId?: unknown; version?: unknown; installed?: unknown; enabled?: unknown };
+    const rec = e as {
+      pluginId?: unknown;
+      version?: unknown;
+      installed?: unknown;
+      enabled?: unknown;
+      marketplaceSource?: { source?: unknown };
+    };
     if (typeof rec.pluginId !== 'string' || !rec.pluginId) return [];
     if (rec.installed === false) return [];
+    const rawSource = rec.marketplaceSource?.source;
     return [
       {
         id: rec.pluginId,
         version: typeof rec.version === 'string' && rec.version ? rec.version : null,
         enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+        // Strip the Win32 extended-length prefix so paths compare as written.
+        source:
+          typeof rawSource === 'string' && rawSource ? rawSource.replace(/^\\\\\?\\/, '') : undefined,
       },
     ];
   });
+}
+
+/**
+ * Codex ships some plugins inside itself, from marketplaces it regenerates on
+ * its own (`~/.cache/codex-runtimes/...` and `~/.codex/.tmp/bundled-marketplaces/...`).
+ * Their content only changes when codex does, and re-adding them through
+ * `codex plugin add` fails while a codex session is running, because the cache
+ * entry is in use — "failed to back up plugin cache entry ... (os error 5)".
+ * Skip them the way Claude's `@builtin` is skipped.
+ */
+export function isCodexPluginUpdatable(p: AgentPluginInfo): boolean {
+  if (!p.source) return true;
+  const s = p.source.toLowerCase().replace(/\\/g, '/');
+  return !s.includes('/codex-runtimes/') && !s.includes('/bundled-marketplaces/');
 }
 
 export async function detectCodexPlugins(opts: RunOptions = {}): Promise<AgentPluginsInfo> {
@@ -269,19 +293,22 @@ export async function detectCodexPlugins(opts: RunOptions = {}): Promise<AgentPl
 export async function updateCodexPlugins(
   plugins: AgentPluginInfo[],
   opts: RunOptions = {},
-): Promise<{ code: number; output: string }> {
+): Promise<{ code: number; output: string; note?: string }> {
   const errors: string[] = [];
   const mkt = await runWithEnoentRetry(['codex', 'plugin', 'marketplace', 'upgrade', '--json'], opts);
   if (mkt.code !== 0) {
     errors.push(`codex plugin marketplace upgrade: ${commandError(mkt)}`);
   }
-  for (const p of plugins) {
+  const updatable = plugins.filter(isCodexPluginUpdatable);
+  const skipped = plugins.length - updatable.length;
+  const note = skipped ? `${skipped} not updatable` : undefined;
+  for (const p of updatable) {
     const r = await runWithEnoentRetry(['codex', 'plugin', 'add', p.id], opts);
     if (r.code !== 0) errors.push(`${p.id}: ${commandError(r)}`);
   }
   return errors.length
-    ? { code: 1, output: errors.join('\n') }
-    : { code: 0, output: `${plugins.length} plugin(s) processed` };
+    ? { code: 1, output: errors.join('\n'), note }
+    : { code: 0, output: `${updatable.length} plugin(s) processed`, note };
 }
 
 /* ---------- Grok Build ---------- */

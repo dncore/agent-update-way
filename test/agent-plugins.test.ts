@@ -11,6 +11,7 @@ import {
   isClaudePluginUpdatable,
   commandError,
   updateCodexPlugins,
+  isCodexPluginUpdatable,
   updateGrokPlugins,
   pluginsStatusLine,
   countUpdated,
@@ -39,6 +40,11 @@ const CODEX_JSON = JSON.stringify({
       version: '26.905.11957',
       installed: true,
       enabled: true,
+      marketplaceSource: {
+        sourceType: 'local',
+        source:
+          '\\\\?\\C:\\Users\\dean\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime',
+      },
     },
     {
       pluginId: 'chrome@openai-bundled',
@@ -97,6 +103,8 @@ describe('parseCodexPlugins', () => {
       id: 'documents@openai-primary-runtime',
       version: '26.905.11957',
       enabled: true,
+      // the Win32 extended-length prefix is stripped
+      source: 'C:\\Users\\dean\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime',
     });
   });
 
@@ -317,5 +325,36 @@ describe('countUpdated / pluginsStatusLine', () => {
     expect(pluginsStatusLine(info([]))).toBe('0 plugins');
     expect(pluginsStatusLine(info(['1.0.0']))).toBe('1 plugin');
     expect(pluginsStatusLine(info(['1.0.0', '1.0.0']), 1)).toBe('2 plugins · 1 updated');
+  });
+});
+
+describe('codex bundled marketplaces', () => {
+  const mk = (id: string, source?: string) => ({ id, version: '1.0.0', enabled: true, source });
+
+  it('skips plugins from marketplaces codex generates itself', () => {
+    expect(isCodexPluginUpdatable(mk('a@openai-bundled', 'C:\\Users\\d\\.codex\\.tmp\\bundled-marketplaces\\openai-bundled'))).toBe(false);
+    expect(isCodexPluginUpdatable(mk('b@openai-primary-runtime', 'C:\\Users\\d\\.cache\\codex-runtimes\\codex-primary-runtime\\plugins\\openai-primary-runtime'))).toBe(false);
+  });
+
+  it('keeps user marketplaces and plugins with no source', () => {
+    expect(isCodexPluginUpdatable(mk('c@claude-hud', 'C:\\Users\\d\\.codex\\.tmp\\marketplaces\\claude-hud'))).toBe(true);
+    expect(isCodexPluginUpdatable(mk('d@unknown'))).toBe(true);
+  });
+
+  it('does not re-add bundled plugins, and says how many were skipped', async () => {
+    const addCalls: string[] = [];
+    vi.mocked(runWithEnoentRetry).mockImplementation((async (cmd: string[]) => {
+      if (cmd[2] === 'add') addCalls.push(cmd[3]!);
+      return ok('{}');
+    }) as never);
+
+    const r = await updateCodexPlugins([
+      mk('codex-app-tools@openai-bundled', 'C:\\Users\\d\\.codex\\.tmp\\bundled-marketplaces\\openai-bundled'),
+      mk('claude-hud@claude-hud', 'C:\\Users\\d\\.codex\\.tmp\\marketplaces\\claude-hud'),
+    ]);
+
+    expect(r.code).toBe(0);
+    expect(addCalls).toEqual(['claude-hud@claude-hud']);
+    expect(r.note).toBe('1 not updatable');
   });
 });
