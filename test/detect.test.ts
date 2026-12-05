@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { homedir, tmpdir } from 'node:os';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   classifyManager,
@@ -11,6 +11,7 @@ import {
   npmShimTarget,
   managedInstallRoot,
   managedVersion,
+  chocoPackageFromShim,
 } from '../src/detect.js';
 import { buildUpdateCommand } from '../src/update.js';
 import type { DetectedAgent } from '../src/types.js';
@@ -247,6 +248,15 @@ describe('buildUpdateCommand', () => {
     expect(buildUpdateCommand(a)).toEqual(['pi', 'update', 'pi']);
   });
 
+  it('choco → choco upgrade <pkg> -y (never the agent self-updater)', () => {
+    const a = mkAgent({
+      def: findAgent('opencode')!,
+      manager: 'choco',
+      managerTarget: 'opencode',
+    });
+    expect(buildUpdateCommand(a)).toEqual(['choco', 'upgrade', 'opencode', '-y', '--no-progress']);
+  });
+
   it('project-local → null (never update)', () => {
     const a = mkAgent({ manager: 'local' });
     expect(buildUpdateCommand(a)).toBeNull();
@@ -315,6 +325,46 @@ describe('Windows install layouts', () => {
       'C:/ProgramData/nvm/v24.16.0/node_modules',
     );
     expect(r.manager).toBe('user');
+  });
+
+  it('classifies a Chocolatey shim as choco, with the package id from the shim', () => {
+    const r = classifyManager('C:\\ProgramData\\chocolatey\\bin\\opencode.exe', 'C:\\Users\\dean', null);
+    expect(r.manager).toBe('choco');
+    expect(r.target).toBe('opencode');
+  });
+});
+
+describe('chocoPackageFromShim (shimgen bakes the target in as UTF-16LE)', () => {
+  it('reads the package id out of the embedded lib path', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auway-choco-'));
+    try {
+      const shim = join(dir, 'opencode.exe');
+      writeFileSync(
+        shim,
+        Buffer.from(
+          "...Cannot find file at '..\\lib\\opencode\\tools\\opencode.exe'...",
+          'utf16le',
+        ),
+      );
+      expect(chocoPackageFromShim(shim)).toBe('opencode');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to the shim name when no target path is embedded', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auway-choco2-'));
+    try {
+      const shim = join(dir, 'ripgrep.exe');
+      writeFileSync(shim, 'no embedded path here');
+      expect(chocoPackageFromShim(shim)).toBe('ripgrep');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to the shim name for a missing file', () => {
+    expect(chocoPackageFromShim('C:\\ProgramData\\chocolatey\\bin\\git.exe')).toBe('git');
   });
 });
 

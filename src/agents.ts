@@ -34,10 +34,17 @@ export const KNOWN_AGENTS: AgentDef[] = [
   {
     name: 'opencode',
     label: 'OpenCode',
+    // `opencode upgrade` needs the install method on the command line and has
+    // no Chocolatey in its method list, so a choco-owned binary is reported as
+    // "Could not detect the installation method" — that manager owns the
+    // upgrade instead (see buildUpdateCommand).
     nativeUpdate: ['opencode', 'upgrade'],
     versionCmd: ['opencode', '--version'],
-    npmPackage: 'opencode-ai',
+    // v2 CLI package. `opencode-ai` is the v1 channel and still the package
+    // name of an existing npm install (taken from the resolved path).
+    npmPackage: '@opencode/cli',
     brewFormula: 'opencode',
+    chocoPackage: 'opencode',
   },
   {
     name: 'codex',

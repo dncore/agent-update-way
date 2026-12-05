@@ -4,6 +4,7 @@ export type InstallManager =
   | 'pnpm' // pnpm global store
   | 'bun' // bun global
   | 'brew' // Homebrew formula
+  | 'choco' // Chocolatey package (Windows)
   | 'user' // user-level install under ~/node_modules (npm --prefix ~)
   | 'native' // official installer / standalone binary (claude native, opencode binary, ...)
   | 'managed' // vendor-managed release store that updates itself (pi: ~/.pi/agent/install)
@@ -23,6 +24,9 @@ export interface AgentDef {
   npmPackage?: string;
   /** Homebrew formula name (e.g. "codex"). */
   brewFormula?: string;
+  /** Chocolatey package id when it differs from the binary name. Detection
+   *  normally reads it from the shim; this is only a fallback. */
+  chocoPackage?: string;
   /** GitHub repo whose latest release tag is the latest version for native
    *  installs (e.g. "openai/codex" → tag "rust-v0.161.0"). Used to detect
    *  available updates and no-op self-updates on networks where the vendor's

@@ -18,6 +18,8 @@ const MARKERS = {
   bunBin: '/.bun/bin/',
   // homebrew
   brewBin: '/opt/homebrew/bin/',
+  // Chocolatey shim directory (the shim is a plain .exe, not a link to the package)
+  chocoBin: '/programdata/chocolatey/bin/',
   brewCellar: '/opt/homebrew/Cellar/',
   brewCaskroom: '/opt/homebrew/Caskroom/',
   brewLinuxBin: '/home/linuxbrew/.linuxbrew/bin/',
@@ -97,6 +99,27 @@ export function npmShimTarget(shimPath: string): string | null {
     return join(dirname(shimPath), m[0]);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Package id behind a Chocolatey shim (`C:\ProgramData\chocolatey\bin\<cmd>.exe`).
+ *
+ * shimgen bakes the launch target into the executable as UTF-16LE text, e.g.
+ * `..\lib\opencode\tools\opencode.exe`, so the directory under `lib\` is the
+ * package id. When that string is not found (non-standard shims), the shim's
+ * own file name is used — it matches the id for most packages.
+ */
+export function chocoPackageFromShim(shimPath: string): string | null {
+  // Split both separators: a Windows path is classified on every host (tests
+  // run on macOS, where basename() does not treat `\` as a separator).
+  const fallback = (shimPath.split(/[\\/]/).pop() ?? '').replace(/\.exe$/i, '') || null;
+  try {
+    const bytes = readFileSync(shimPath).subarray(0, 512 * 1024);
+    const m = /[\\/]lib[\\/]+([A-Za-z0-9._-]+)[\\/]/.exec(bytes.toString('utf16le'));
+    return m?.[1] ?? fallback;
+  } catch {
+    return fallback;
   }
 }
 
@@ -267,6 +290,12 @@ export function classifyManager(
   // bun bin shim (~/.bun/bin/<cmd>)
   if (realPath.includes(MARKERS.bunBin)) {
     return { manager: 'bun', target: packageNameFromPath(realPath) ?? undefined };
+  }
+  // Chocolatey shim (C:\ProgramData\chocolatey\bin\<cmd>.exe) — Windows' most
+  // common way to own a CLI. The package, not the tool's own updater, must be
+  // asked to upgrade: `opencode upgrade` cannot detect a choco install at all.
+  if (p.toLowerCase().includes(MARKERS.chocoBin)) {
+    return { manager: 'choco', target: chocoPackageFromShim(realPath) ?? undefined };
   }
   // homebrew cask (macOS arm64)
   if (
@@ -441,6 +470,8 @@ export function managerLabel(m: InstallManager): string {
       return 'bun global';
     case 'brew':
       return 'homebrew';
+    case 'choco':
+      return 'chocolatey';
     case 'user':
       return 'user-level (~/node_modules)';
     case 'native':

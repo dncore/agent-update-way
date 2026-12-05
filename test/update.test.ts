@@ -12,6 +12,7 @@ import {
   updateAgents,
   versionFromGithubReleaseJson,
   nativeFallbackCommand,
+  excerpt,
 } from '../src/update.js';
 import type { AgentDef, DetectedAgent } from '../src/types.js';
 
@@ -443,5 +444,30 @@ describe('needsStagedInstall', () => {
     expect(needsStagedInstall('win32', mkAgent('native'))).toBe(false);
     expect(needsStagedInstall('win32', mkAgent('brew'))).toBe(false);
     expect(needsStagedInstall('win32', mkAgent('local'))).toBe(false);
+  });
+});
+
+describe('excerpt', () => {
+  it('passes a short output through unchanged', () => {
+    expect(excerpt('one\ntwo')).toBe('one\ntwo');
+  });
+
+  it('keeps the tail, where installers print the reason', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i + 1}`);
+    const out = excerpt(lines.join('\n')).split('\n');
+    expect(out[0]).toBe('line 1');
+    expect(out[1]).toBe('line 2');
+    expect(out[2]).toBe('line 3');
+    expect(out[3]).toBe('… (12 more lines) …');
+    expect(out.slice(4)).toEqual(['line 16', 'line 17', 'line 18', 'line 19', 'line 20']);
+  });
+
+  it('drops trailing blank lines and CRs', () => {
+    expect(excerpt('a\r\nb\r\n\r\n')).toBe('a\nb');
+  });
+
+  it('returns an empty string for empty output', () => {
+    expect(excerpt('')).toBe('');
+    expect(excerpt('\n\n')).toBe('');
   });
 });

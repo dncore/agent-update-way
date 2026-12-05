@@ -13,7 +13,7 @@ npx auway
 | Claude Code | `claude` | `claude update` (native) |
 | Pi Coding Agent | `pi` | `pi update pi` (managed install) / `npm install -g --prefix <node-root> @earendil-works/pi-coding-agent@latest` (legacy npm) |
 | Oh My Pi | `omp` | `omp update` (native) / `bun add -g @oh-my-pi/pi-coding-agent` (bun) |
-| OpenCode | `opencode` | `opencode upgrade` (native) / `brew upgrade opencode` |
+| OpenCode | `opencode` | `opencode upgrade` (native) / `brew upgrade opencode` / `choco upgrade opencode -y` (Chocolatey, needs elevation) |
 | OpenAI Codex | `codex` | `brew upgrade --cask codex` (brew) / `codex update` (native, with GitHub Releases fallback) |
 | GitHub Copilot CLI | `copilot` | `brew upgrade --cask copilot-cli` (brew cask) |
 | Cursor Agent | `cursor-agent` | `cursor-agent update` |
@@ -99,6 +99,33 @@ Two consequences are handled explicitly:
   the running process never observes — auway prepends that directory itself
   before re-detecting, and says to open a new terminal for the PATH the
   installer persisted.
+
+## Chocolatey installs (Windows)
+
+A Chocolatey-owned CLI is a shim at `C:\ProgramData\chocolatey\bin\<cmd>.exe`;
+the package id is baked into the shim as a UTF-16 launch path
+(`..\lib\<pkg>\tools\<exe>`), so it is read from the file instead of guessed
+from the name. Those installs are updated with `choco upgrade <pkg> -y`, never
+through the agent's own updater — `opencode upgrade` answers "Could not detect
+the installation method" for a choco shim, and its `--method` list has no
+Chocolatey entry, so that row would otherwise fail on every run.
+
+Chocolatey requires an elevated shell; auway runs unprivileged, so when choco
+refuses, the row says so and prints the exact command to run in an Administrator
+terminal. Note the trade-off: a choco package can lag upstream, and auway
+reports what Chocolatey has, not what the vendor shipped.
+
+`auway migrate opencode` leaves that channel behind: it installs the official
+npm package (`@opencode/cli`) first — a failed download leaves the working
+Chocolatey install untouched — and only then removes the choco package. The
+removal needs elevation; if it fails, auway prints the one command to finish
+with. After that the agent is an ordinary npm global that auway updates itself.
+opencode ships no Windows package manager of its own, which is why npm is the
+migration target rather than a vendor installer.
+
+Failure rows keep the **first 3 and last 5 lines** of the failing command's
+output. Installers print progress first and the reason last, so a head-only cut
+used to show "Downloading …" and hide why it stopped.
 
 ## Plugins & Skills
 

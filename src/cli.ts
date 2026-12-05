@@ -22,7 +22,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { piInstallerCommand, pathWithManagedBin } from './pi-migrate.js';
-import { resolveBin } from './shell.js';
+import { resolveBin, needsShell, shellCommand } from './shell.js';
 
 const VERSION = getVersion();
 
@@ -212,9 +212,13 @@ function runInteractive(cmd: string[]): Promise<number> {
       resolve(1);
       return;
     }
-    // On Windows the installer is powershell.exe (fine) but resolving keeps a
-    // PATHEXT lookup from being the reason a spawn fails.
-    const child = spawn(resolveBin(bin), args, { stdio: 'inherit' });
+    // Resolving avoids a PATHEXT miss being why a spawn fails; on Windows the
+    // targets are powershell.exe (a real executable) and npm.cmd / choco.exe,
+    // where only the .cmd shim needs to go through the shell.
+    const target = resolveBin(bin);
+    const child = needsShell(process.platform, target)
+      ? spawn(shellCommand(target, args), { stdio: 'inherit', shell: true })
+      : spawn(target, args, { stdio: 'inherit' });
     child.on('error', () => resolve(1));
     child.on('close', (code) => resolve(code ?? 1));
   });
@@ -222,11 +226,98 @@ function runInteractive(cmd: string[]): Promise<number> {
 
 async function cmdMigrate(target?: string): Promise<void> {
   const name = target ?? 'pi';
-  if (name !== 'pi') {
-    console.log(color.yellow(`nothing to migrate for ${name}: only pi's npm → managed migration exists`));
+  if (name === 'pi') {
+    await migratePi();
+    return;
+  }
+  if (name === 'opencode') {
+    await migrateOpencode();
+    return;
+  }
+  console.log(
+    color.yellow(`nothing to migrate for ${name}: migratable installs are pi (npm → managed) and opencode (chocolatey → npm)`),
+  );
+  process.exitCode = 1;
+}
+
+/**
+ * opencode deliberately ships no Windows package manager ("Windows package
+ * managers are not supported") and its self-updater has no Chocolatey method,
+ * so a choco-owned binary can never update itself. Moving to the official npm
+ * package keeps it updatable: auway then owns it through the npm manager.
+ *
+ * The official channel is installed *before* the choco package is removed, so
+ * a failed download leaves the working install in place.
+ */
+async function migrateOpencode(): Promise<void> {
+  const spinner = createSpinner('Detecting opencode');
+  const agents = await detectAllAsync();
+  spinner.done();
+  const oc = agents.find((a) => a.def.name === 'opencode');
+  if (!oc) {
+    console.log(color.yellow('opencode is not installed (nothing on PATH).'));
     process.exitCode = 1;
     return;
   }
+  if (oc.manager !== 'choco') {
+    if (oc.manager === 'npm' || oc.manager === 'native') {
+      console.log(
+        color.green(
+          `opencode ${oc.version ?? '?'} is a ${managerLabel(oc.manager)} install; it does not need migrating.`,
+        ),
+      );
+      return;
+    }
+    console.log(
+      color.yellow(`opencode is a ${managerLabel(oc.manager)} install; only Chocolatey installs are migrated.`),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const pkg = oc.def.npmPackage;
+  if (!pkg) {
+    console.log(color.yellow('no npm package name for opencode; cannot migrate.'));
+    process.exitCode = 1;
+    return;
+  }
+  const chocoPkg = oc.managerTarget ?? oc.def.chocoPackage ?? 'opencode';
+  console.log(`opencode ${oc.version ?? '?'} comes from the Chocolatey package "${chocoPkg}".`);
+  console.log(color.dim(`Installing the official package ${pkg} from npm, then removing the Chocolatey shim.\n`));
+
+  const code = await runInteractive(['npm', 'install', '-g', `${pkg}@latest`]);
+  if (code !== 0) {
+    console.log(color.red(`\nnpm exited with code ${code}; the Chocolatey install is untouched.`));
+    process.exitCode = 1;
+    return;
+  }
+
+  const uninstall = await runInteractive(['choco', 'uninstall', chocoPkg, '-y']);
+  if (uninstall !== 0) {
+    console.log(
+      color.yellow(
+        `\nThe npm package is installed, but removing the Chocolatey package failed (code ${uninstall}).` +
+          `\nChocolatey needs an elevated shell - run this in an Administrator terminal, then re-check with 'auway list':` +
+          `\n  choco uninstall ${chocoPkg} -y`,
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const after = (await detectAllAsync()).find((a) => a.def.name === 'opencode');
+  if (after?.manager === 'npm') {
+    console.log(color.green(`\n✔ opencode ${after.version ?? '?'} migrated to the npm package ${pkg}`));
+  } else {
+    console.log(
+      color.yellow(
+        `\nchoco uninstall finished, but opencode still resolves as a ${after ? managerLabel(after.manager) : 'missing'} install.`,
+      ),
+    );
+  }
+}
+
+async function migratePi(): Promise<void> {
   const spinner = createSpinner('Detecting pi');
   const agents = await detectAllAsync();
   spinner.done();
@@ -484,6 +575,8 @@ Usage:
   auway migrate pi           move an npm-installed pi to pi's managed install
                              (hands the terminal to pi.dev's installer:
                              install.sh on macOS/Linux, install.ps1 on Windows)
+  auway migrate opencode     move a Chocolatey-installed opencode to the
+                             official npm package, then remove the choco shim
   auway --version            print version
   auway --help               print this help
 

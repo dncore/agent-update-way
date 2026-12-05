@@ -68,6 +68,24 @@ export function createSettleGate(hostName: string | undefined): {
 }
 
 /**
+ * Condense a failed command's output for the report row.
+ *
+ * Installers and downloaders print progress first and the reason last, so
+ * keeping only the head (the old behaviour) showed "Downloading Codex CLI"
+ * and hid the actual error. Small outputs pass through untouched.
+ */
+export function excerpt(output: string, maxLines = 8): string {
+  const lines = output
+    .split('\n')
+    .map((l) => l.replace(/\r$/, ''))
+    .filter((l) => l.trim() !== '');
+  if (lines.length <= maxLines) return lines.join('\n');
+  const head = lines.slice(0, 3);
+  const tail = lines.slice(-(maxLines - 3));
+  return [...head, `… (${lines.length - maxLines} more lines) …`, ...tail].join('\n');
+}
+
+/**
  * Build the update command for an agent based on its install manager.
  *
  * This is the core difference from tools like aiupdate which always call the
@@ -111,6 +129,15 @@ export function buildUpdateCommand(agent: DetectedAgent): string[] | null {
       const formula = managerTarget ?? def.brewFormula;
       if (!formula) return null;
       return brewCask ? ['brew', 'upgrade', '--cask', formula] : ['brew', 'upgrade', formula];
+    }
+    case 'choco': {
+      // Chocolatey owns the binary; its own self-updater cannot see the shim
+      // (`opencode upgrade` answers "Could not detect the installation
+      // method"). `-y` is required because auway runs with piped stdio.
+      // Upgrading needs an elevated shell — the caller turns choco's refusal
+      // into that instruction.
+      const pkg = managerTarget ?? def.chocoPackage;
+      return pkg ? ['choco', 'upgrade', pkg, '-y', '--no-progress'] : null;
     }
     case 'user':
       // User-level install under ~/node_modules (npm install --prefix ~).
@@ -545,7 +572,7 @@ export async function updateAgents(agents: DetectedAgent[], opts: UpdateOptions 
           // poisons every npm reify of the global root). Fall back to the
           // isolated pack+swap install, which resolves only this package's
           // own dependency subtree and never reads the global tree.
-          const primary = output.split('\n').slice(0, 8).join('\n') || `exit code ${code}`;
+          const primary = excerpt(output) || `exit code ${code}`;
           const isolated = agent.nodeRoot
             ? await installPackageStaged(
                 npmGlobalPackageDir(agent.nodeRoot, pkg),
@@ -617,7 +644,11 @@ export async function updateAgents(agents: DetectedAgent[], opts: UpdateOptions 
       }
 
       if (code !== 0) {
-        return fail('failed', output.split('\n').slice(0, 8).join('\n') || `exit code ${code}`);
+        const hint =
+          agent.manager === 'choco' && /elevat|administrator|access is denied|access to the path/i.test(output)
+            ? `\n\nChocolatey needs an elevated shell. Run this in an Administrator terminal:\n  choco upgrade ${agent.managerTarget ?? agent.def.chocoPackage ?? '<package>'} -y`
+            : '';
+        return fail('failed', excerpt(output) + hint || `exit code ${code}`);
       }
       // Exit 0 alone is not proof of an update (blocked bootstrap pipes exit
       // 0 without doing anything); when latest is known, require the binary
